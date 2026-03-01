@@ -25,7 +25,7 @@ Screen {
 }
 
 #sidebar {
-    width: 28;
+    width: 1fr;
     background: $panel;
     border-right: solid $primary;
     padding: 1;
@@ -67,6 +67,7 @@ Screen {
 
 #main-pane {
     padding: 1;
+    border: solid $primary;
 }
 
 #waiting-section {
@@ -208,9 +209,37 @@ Screen {
     margin-bottom: 1;
 }
 
-#browse-content {
+#browse-terminal {
+    height: 100%;
     background: $panel;
+    border: solid $primary;
     padding: 1;
+}
+
+#browse-output {
+    width: 100%;
+    color: $text;
+}
+
+#browse-input-container {
+    dock: bottom;
+    height: 3;
+    background: $panel-darken-2;
+    padding: 1;
+}
+
+#browse-input {
+    width: 100%;
+}
+
+#browse-input Input {
+    background: $surface;
+    border: solid $primary;
+}
+
+.terminal-output {
+    width: 100%;
+    color: $text;
 }
 
 #help-bar {
@@ -536,9 +565,10 @@ class BrowseScreen(Screen):
     BINDINGS = [
         ("escape", "back", "Back"),
         ("q", "back", "Back"),
-        ("up", "scroll_up", "Scroll Up"),
-        ("down", "scroll_down", "Scroll Down"),
+        ("ctrl+c", "interrupt", "Interrupt"),
     ]
+
+    _output = reactive("")
 
     def __init__(self, session: Session, **kwargs):
         super().__init__(**kwargs)
@@ -547,24 +577,55 @@ class BrowseScreen(Screen):
 
     def compose(self) -> ComposeResult:
         yield Label(f"Output: {self.session.display_name}", id="browse-header")
-        with VerticalScroll(id="browse-content"):
-            yield Static(self.session.output(), id="browse-output")
+        with Vertical(id="browse-terminal"):
+            yield Static(
+                self.session.output(), id="browse-output", classes="terminal-output"
+            )
+        with Container(id="browse-input-container"):
+            yield Input(
+                placeholder="Type command and press Enter...", id="browse-input"
+            )
         yield Footer()
+
+    def on_mount(self) -> None:
+        self.query_one("#browse-input", Input).focus()
+        self._refresh_timer = self.set_interval(0.3, self._check_output)
+        logger.info(f"BrowseScreen mounted for {self.session.session_id}")
+
+    def on_unmount(self) -> None:
+        if hasattr(self, "_refresh_timer"):
+            self._refresh_timer.stop()
+        logger.info(f"BrowseScreen unmounted for {self.session.session_id}")
+
+    def _check_output(self) -> None:
+        try:
+            new_output = self.session.output()
+            if new_output != self._output:
+                self._output = new_output
+        except Exception as e:
+            logger.error(f"BrowseScreen._check_output error: {e}")
+
+    def watch__output(self) -> None:
+        try:
+            output_widget = self.query_one("#browse-output", Static)
+            output_widget.update(self._output)
+        except Exception as e:
+            logger.error(f"BrowseScreen.watch__output error: {e}")
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        if event.input.id == "browse-input":
+            text = event.value
+            if text.strip():
+                logger.info(f"BrowseScreen: sending input to session: {text[:50]}...")
+                self.session.send_input(text)
+            event.input.value = ""
 
     def action_back(self) -> None:
         self.app.pop_screen()
 
-    def action_scroll_up(self) -> None:
-        scroll = self.query_one("#browse-content", VerticalScroll)
-        scroll.scroll_up()
-
-    def action_scroll_down(self) -> None:
-        scroll = self.query_one("#browse-content", VerticalScroll)
-        scroll.scroll_down()
-
-    def refresh_content(self) -> None:
-        output = self.query_one("#browse-output", Static)
-        output.update(self.session.output())
+    def action_interrupt(self) -> None:
+        logger.info("BrowseScreen: sending interrupt (Ctrl+C)")
+        self.session.interrupt()
 
 
 class HomeScreen(Screen):
@@ -910,7 +971,7 @@ class OpenManagerApp(App):
     DEFAULT_CSS = CSS
     CSS = CSS
     BINDINGS = [("q", "quit", "Quit")]
-    CSS_SIZE = (120, 40)  # Width, Height
+    CSS_SIZE = None  # Auto-detect terminal size
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
